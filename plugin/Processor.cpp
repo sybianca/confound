@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Model.h"
 #include "Editor.h"
+#include "NoteEventBuffer.h"
 #include "Text.h"
 
 #include <clap-juce-extensions/clap-juce-extensions.h>
@@ -9,8 +10,6 @@ namespace confound
 {
 namespace
 {
-constexpr int kMaxEvents = 512; // per block; more would not be heard
-
 class Processor final : public juce::AudioProcessor, public clap_juce_extensions::clap_properties, public Model
 {
 public:
@@ -60,17 +59,13 @@ public:
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override
     {
         const juce::ScopedNoDenormals guard;
-        std::size_t count = 0;
-        const auto add = [&] (int offset, int note, bool down) {
-            if (count < events_.size())
-                events_[count++] = { offset, note, down };
-        };
+        events_.clear();
         if (const int now = pad.load(); now != padDown_)
         {
             if (padDown_ >= 0)
-                add (0, padDown_, false);
+                events_.add (0, padDown_, false);
             if (now >= 0)
-                add (0, now, true);
+                events_.add (0, now, true);
             padDown_ = now;
         }
         for (const auto m : midi)
@@ -79,11 +74,11 @@ public:
                 continue;
             const int kind = m.data[0] & 0xf0, first = m.data[1], second = m.numBytes > 2 ? m.data[2] : 0;
             if (kind == 0x90 && second > 0)
-                add (m.samplePosition, first, true);
+                events_.add (m.samplePosition, first, true);
             else if (kind == 0x80 || kind == 0x90)
-                add (m.samplePosition, first, false);
+                events_.add (m.samplePosition, first, false);
             else if (kind == 0xb0 && (first == 120 || first == 123))
-                add (m.samplePosition, -1, false);
+                events_.add (m.samplePosition, -1, false);
         }
         midi.clear();
 
@@ -103,7 +98,7 @@ public:
             }
         const int channels = juce::jmin (2, getMainBusNumOutputChannels(), buffer.getNumChannels());
         if (channels > 0)
-            engine.process (buffer.getArrayOfWritePointers(), channels, buffer.getNumSamples(), settings(), t, { events_.data(), count });
+            engine.process (buffer.getArrayOfWritePointers(), channels, buffer.getNumSamples(), settings(), t, events_.events());
     }
 
     juce::AudioProcessorParameter* getBypassParameter() const override
@@ -134,7 +129,7 @@ public:
     }
 
 private:
-    std::array<NoteEvent, kMaxEvents> events_ {};
+    NoteEventBuffer events_;
     int padDown_ = -1;
 };
 } // namespace

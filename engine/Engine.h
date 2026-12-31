@@ -60,6 +60,7 @@ private:
     Wait wait_ = Wait::none;
     std::int64_t due_ = 0, historyStart_ = 0, startLine_ = 0; // `startLine_`: where the gesture heard began
     double sampleRate_ = 48000.0, samplesPerBeat_ = 24000.0, inBar_ = 0.0, songBeat_ = 0.0, beatsPerBar_ = 4.0;
+    double expectedBeat_ = 0.0, previousBpm_ = 120.0, blockMinutes_ = 0.0;
     bool playing_ = false, settled_ = false;
     float mix_ = 1.0f, gain_ = 1.0f, bypass_ = 0.0f;
     ShapeSettings shape_ {};

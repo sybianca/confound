@@ -133,6 +133,8 @@ void Engine::letGo (const Settings& s) noexcept
 
 void Engine::finish (int late, const Settings& s) noexcept
 {
+    while (heldCount_ > 0 && ! gestureFor (held_[static_cast<std::size_t> (heldCount_ - 1)], s.rootNote()))
+        --heldCount_;
     if (heldCount_ == 0)
         return releaseAll (s);
     start (held_[static_cast<std::size_t> (heldCount_ - 1)], late, s); // the key held before takes over again
@@ -173,16 +175,20 @@ void Engine::process (float* const* audio, int channels, int samples, const Sett
     samplesPerBeat_ = sampleRate_ * 60.0 / std::clamp (t.known ? t.bpm : 120.0, kMinBpm, kMaxBpm);
     beatsPerBar_ = t.known ? std::clamp (t.beatsPerBar, 0.5, 16.0) : 4.0;
     const bool playing = t.known && t.playing;
-    if (playing != playing_)
-    {
-        if (playing)
-            historyStart_ = history_.written(); // the bar before the start is another place of the song
-        else
-            releaseAll (s);
-        playing_ = playing;
-    }
     if (playing)
+    {
+        // Allow for rounding and the difference between the two block tempos during a ramp.
+        const double tolerance = 2.0 * t.bpm / (60.0 * sampleRate_) + std::abs (t.bpm - previousBpm_) * blockMinutes_;
+        if (! playing_ || std::abs (t.beat - expectedBeat_) > tolerance)
+            historyStart_ = history_.written();
+        blockMinutes_ = samples / (60.0 * sampleRate_);
+        expectedBeat_ = t.beat + t.bpm * blockMinutes_;
+        previousBpm_ = t.bpm;
         songBeat_ = t.beat - t.barStart;
+    }
+    else if (playing_)
+        releaseAll (s);
+    playing_ = playing;
     inBar_ = wrap (songBeat_, beatsPerBar_);
 
     const float mix = s[Param::mix] * 0.01f, gain = fromDb (s[Param::output]), bypass = s[Param::bypass] > 0.5f ? 1.0f : 0.0f;
@@ -216,9 +222,20 @@ void Engine::process (float* const* audio, int channels, int samples, const Sett
             else
             {
                 const int note = waiting_;
-                start (note, 0, s);
-                if (std::find (held_.begin(), held_.begin() + heldCount_, note) == held_.begin() + heldCount_)
-                    letGo (s); // already up: it lasts one step
+                const auto heldEnd = held_.begin() + heldCount_;
+                if (gestureFor (note, s.rootNote()))
+                {
+                    start (note, 0, s);
+                    if (std::find (held_.begin(), heldEnd, note) == heldEnd)
+                        letGo (s); // already up: it lasts one step
+                }
+                else
+                {
+                    waiting_ = -1;
+                    wait_ = Wait::none;
+                    if (std::find (held_.begin(), heldEnd, current_) == heldEnd)
+                        finish (0, s);
+                }
             }
         }
 

@@ -2,6 +2,9 @@
 // Loads the built bundles as a host does, plays one key and listens: confound-host-tests <file> ...
 #include <clap/clap.h>
 #include <juce_audio_processors/juce_audio_processors.h>
+#if JUCE_MAC
+ #include <AudioToolbox/AudioToolbox.h>
+#endif
 
 #include <cstdio>
 #include <random>
@@ -88,6 +91,25 @@ const char* throughJuce (const juce::String& path)
     return judge (in, out);
 }
 
+#if JUCE_MAC
+const char* throughAudioUnit (const juce::String& path)
+{
+    const auto binary = juce::File (path).getChildFile ("Contents/MacOS/Confound");
+    static juce::DynamicLibrary library;
+    if (! library.open (binary.getFullPathName())) return "cannot open the AU bundle binary";
+    const auto factory = reinterpret_cast<AudioComponentFactoryFunction> (library.getFunction ("ConfoundAUFactory"));
+    if (factory == nullptr) return "has no AU factory";
+
+    // Register the built binary for this process under a test subtype so an
+    // installed copy of Confound cannot satisfy the lookup.
+    const AudioComponentDescription desc { kAudioUnitType_MusicEffect,
+        juce::ByteOrder::bigEndianInt ("CfTs"), juce::ByteOrder::bigEndianInt ("Cnfp"), kAudioComponentFlag_SandboxSafe, 0 };
+    if (AudioComponentRegister (&desc, CFSTR ("Confine Project: Confound test"), 1, factory) == nullptr)
+        return "cannot register the AU";
+    return throughJuce ("AudioUnit:aumf,CfTs,Cnfp");
+}
+#endif
+
 const char* throughClap (const juce::String& path)
 {
     auto binary = juce::File (path);
@@ -144,7 +166,15 @@ int main (int argc, char** argv)
     for (int i = 1; i < argc; ++i)
     {
         const auto path = juce::String::fromUTF8 (argv[i]);
-        const char* problem = path.endsWith (".clap") ? throughClap (path) : throughJuce (path);
+        const char* problem;
+        if (path.endsWith (".clap"))
+            problem = throughClap (path);
+#if JUCE_MAC
+        else if (path.endsWith (".component"))
+            problem = throughAudioUnit (path);
+#endif
+        else
+            problem = throughJuce (path);
         std::printf ("%s: %s\n", juce::File (path).getFileName().toRawUTF8(), problem == nullptr ? "plays" : problem);
         failed += problem != nullptr;
     }

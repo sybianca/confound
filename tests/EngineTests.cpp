@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 #include "Engine.h"
+#include "NoteEventBuffer.h"
 
 #include <cstdio>
 #include <memory>
@@ -121,6 +122,77 @@ int main()
         CHECK (same (out, kBar + kBeat + kBeat / 8 + kSmooth, in, kBar + kSmooth, kBeat / 8 - kSmooth));
         CHECK (same (out, kBar + 2 * kBeat + kBeat / 2 + kSmooth, in, kBar + kSmooth, kBeat / 2 - kSmooth));
         CHECK (same (out, kBar + 3 * kBeat + kSmooth, in, kBar + 3 * kBeat + kSmooth, kBeat));
+    }
+    { // changing First key can invalidate a previously held fallback
+        Engine engine;
+        engine.prepare (kRate);
+        auto s = asPlayed();
+        std::array<float, 2 * kSmooth> audio {};
+        float* channels[] { audio.data() };
+        const NoteEvent press[] { { 0, 60, true }, { 1, 48, true }, { 2, 61, true } };
+        engine.process (channels, 1, 3, s, {}, press);
+        s[Param::root] = 5;
+        const NoteEvent release[] { { 0, 61, false } };
+        engine.process (channels, 1, 1, s, {}, release);
+        CHECK (engine.scope.note.load() == 60);
+        const NoteEvent releaseRest[] { { 0, 60, false }, { 1, 48, false } };
+        engine.process (channels, 1, static_cast<int> (audio.size()), s, {}, releaseRest);
+        CHECK (engine.scope.note.load() == -1);
+    }
+    { // an invalidated quantized note must not keep an already released gesture playing
+        Engine engine;
+        engine.prepare (kRate);
+        Settings s;
+        std::vector<float> audio (kBeat);
+        float* channels[] { audio.data() };
+        const NoteEvent events[] { { 0, 60, true }, { 5000, 48, true }, { 5100, 60, false } };
+        engine.process (channels, 1, 5200, s, {}, events);
+        CHECK (engine.scope.waiting.load() == 48);
+        s[Param::root] = 5;
+        engine.process (channels, 1, 1000, s, {}, {});
+        CHECK (engine.scope.waiting.load() == -1);
+        CHECK (engine.scope.note.load() == -1);
+    }
+    { // PPQ jumps of a whole bar keep the same phase but invalidate the input history
+        for (const double beat : { -3.0, 1.0, 5.0 })
+        {
+            Engine engine;
+            engine.prepare (kRate);
+            const auto s = asPlayed();
+            std::vector<float> audio (kBeat, 0.25f);
+            float* channels[] { audio.data() };
+            Transport t { true, true, 120.0, 0.0, 0.0, 4.0 };
+            engine.process (channels, 1, kBeat, s, t, {});
+            t.beat = beat;
+            t.barStart = beat - 1.0;
+            std::fill (audio.begin(), audio.end(), 0.75f);
+            const NoteEvent press[] { { 0, 48, true } };
+            engine.process (channels, 1, 2 * kSmooth, s, t, press);
+            CHECK (std::abs (audio[kSmooth] - (beat == 1.0 ? 0.25f : 0.75f)) < 1.0e-6f);
+        }
+    }
+    { // a full MIDI block still plays, but overflow releases every held key
+        Engine engine;
+        engine.prepare (kRate);
+        const auto s = asPlayed();
+        NoteEventBuffer events;
+        events.add (0, 48, true);
+        for (std::size_t i = 1; i < NoteEventBuffer::capacity; ++i)
+            events.add (1, 0, true);
+        std::array<float, 2 * kSmooth> audio {};
+        float* channels[] { audio.data() };
+        engine.process (channels, 1, 2, s, {}, events.events());
+        CHECK (engine.scope.note.load() == 48);
+
+        events.add (2, 48, false); // first event past capacity
+        events.add (3, 60, true);  // the remainder of this block is dropped
+        CHECK (events.events().back().offset == 2);
+        engine.process (channels, 1, static_cast<int> (audio.size()), s, {}, events.events());
+        CHECK (engine.scope.note.load() == -1);
+        events.clear();
+        events.add (0, 60, true);
+        engine.process (channels, 1, 1, s, {}, events.events());
+        CHECK (engine.scope.note.load() == 60);
     }
     { // quantized to 1/16, the default
         const Settings s;
