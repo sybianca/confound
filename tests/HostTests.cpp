@@ -12,8 +12,19 @@
 namespace
 {
 constexpr double kRate = 48000.0;
-constexpr int kBlock = 480, kBeat = 24000, kDown = 4 * kBeat, kUp = 6 * kBeat, kTotal = 8 * kBeat, kNote = 72; // 1/16 from beat 1
+constexpr int kBlock = 480, kBeat = 24000, kDown = 4 * kBeat, kUp = 6 * kBeat, kTotal = 8 * kBeat, kBar = 4 * kBeat;
 constexpr int kRepeat = kBeat / 4, kSmooth = 200;
+
+// The key goes down on the second bar. Straight on, it asks for beat 1, which it is; in a loop of one bar, for
+// beat 3, last heard before the return: the format has to pass the ends of the loop on.
+struct Scene
+{
+    bool loop;
+    int note() const { return loop ? 76 : 72; } // 1/16
+    int source() const { return loop ? 2 * kBeat : kDown; }
+    int song (int at) const { return loop ? at % kBar : at; }
+};
+constexpr Scene kScenes[] { { false }, { true } };
 
 std::vector<float> noise()
 {
@@ -24,7 +35,7 @@ std::vector<float> noise()
     return x;
 }
 
-const char* judge (const std::vector<float>& in, const std::vector<float>& out)
+const char* judge (const std::vector<float>& in, const std::vector<float>& out, const Scene& scene)
 {
     const auto same = [&] (int a, int b, int n) {
         for (int i = 0; i < n; ++i)
@@ -33,7 +44,8 @@ const char* judge (const std::vector<float>& in, const std::vector<float>& out)
     };
     if (! same (0, 0, kDown)) return "the sound changes before the key";
     for (int r = 1; r < 8; ++r)
-        if (! same (kDown + r * kRepeat + kSmooth, kDown + kSmooth, kRepeat - kSmooth)) return "the key does not repeat the slice";
+        if (! same (kDown + r * kRepeat + kSmooth, scene.source() + kSmooth, kRepeat - kSmooth))
+            return scene.loop ? "the key does not reach before the loop return" : "the key does not repeat the slice";
     if (! same (kUp + kSmooth, kUp + kSmooth, kTotal - kUp - kSmooth)) return "the sound does not come back";
     return nullptr;
 }
@@ -41,10 +53,11 @@ const char* judge (const std::vector<float>& in, const std::vector<float>& out)
 struct Head final : juce::AudioPlayHead
 {
     int at = 0;
+    Scene scene { false };
     juce::Optional<PositionInfo> getPosition() const override
     {
         PositionInfo p;
-        const double beat = static_cast<double> (at) / kBeat;
+        const double beat = static_cast<double> (scene.song (at)) / kBeat;
         p.setBpm (120.0);
         p.setTimeSignature (TimeSignature { 4, 4 });
         p.setPpqPosition (beat);
@@ -52,6 +65,8 @@ struct Head final : juce::AudioPlayHead
         p.setTimeInSamples (at);
         p.setTimeInSeconds (at / kRate);
         p.setIsPlaying (true);
+        p.setIsLooping (scene.loop);
+        if (scene.loop) p.setLoopPoints (LoopPoints { 0.0, 4.0 });
         return p;
     }
 };
@@ -71,24 +86,30 @@ const char* throughJuce (const juce::String& path)
     if (! plugin->acceptsMidi()) return "takes no notes";
     Head head;
     plugin->setPlayHead (&head);
-    plugin->prepareToPlay (kRate, kBlock);
-    const auto in = noise();
-    auto out = in;
-    for (int at = 0; at < kTotal; at += kBlock)
+    const char* problem = nullptr;
+    for (const auto& scene : kScenes)
     {
-        head.at = at;
-        juce::AudioBuffer<float> buffer (juce::jmax (2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()), kBlock);
-        buffer.clear();
-        for (int c = 0; c < 2; ++c) buffer.copyFrom (c, 0, in.data() + at, kBlock);
-        juce::MidiBuffer midi;
-        if (at == kDown) midi.addEvent (juce::MidiMessage::noteOn (1, kNote, 0.8f), 0);
-        if (at == kUp) midi.addEvent (juce::MidiMessage::noteOff (1, kNote), 0);
-        plugin->processBlock (buffer, midi);
-        std::copy_n (buffer.getReadPointer (0), kBlock, out.data() + at);
+        head.scene = scene;
+        plugin->prepareToPlay (kRate, kBlock);
+        const auto in = noise();
+        auto out = in;
+        for (int at = 0; at < kTotal; at += kBlock)
+        {
+            head.at = at;
+            juce::AudioBuffer<float> buffer (juce::jmax (2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels()), kBlock);
+            buffer.clear();
+            for (int c = 0; c < 2; ++c) buffer.copyFrom (c, 0, in.data() + at, kBlock);
+            juce::MidiBuffer midi;
+            if (at == kDown) midi.addEvent (juce::MidiMessage::noteOn (1, scene.note(), 0.8f), 0);
+            if (at == kUp) midi.addEvent (juce::MidiMessage::noteOff (1, scene.note()), 0);
+            plugin->processBlock (buffer, midi);
+            std::copy_n (buffer.getReadPointer (0), kBlock, out.data() + at);
+        }
+        plugin->releaseResources();
+        if (problem == nullptr) problem = judge (in, out, scene);
     }
-    plugin->releaseResources();
     plugin->setPlayHead (nullptr);
-    return judge (in, out);
+    return problem;
 }
 
 #if JUCE_MAC
@@ -122,40 +143,51 @@ const char* throughClap (const juce::String& path)
     static const clap_host host { CLAP_VERSION, nullptr, "Confound tests", "", "", "1", [] (const clap_host*, const char*) -> const void* { return nullptr; },
                                   [] (const clap_host*) {}, [] (const clap_host*) {}, [] (const clap_host*) {} };
     const auto* plugin = factory->create_plugin (factory, &host, factory->get_plugin_descriptor (factory, 0)->id);
-    if (plugin == nullptr || ! plugin->init (plugin) || ! plugin->activate (plugin, kRate, 1, kBlock) || ! plugin->start_processing (plugin)) return "cannot be started";
-    const auto in = noise();
-    auto out = in;
-    for (int at = 0; at < kTotal; at += kBlock)
+    if (plugin == nullptr || ! plugin->init (plugin)) return "cannot be created";
+    const char* problem = nullptr;
+    for (const auto& scene : kScenes)
     {
-        std::vector<float> l (in.begin() + at, in.begin() + at + kBlock), r = l, ol (kBlock), orr (kBlock);
-        float *ins[] { l.data(), r.data() }, *outs[] { ol.data(), orr.data() };
-        clap_audio_buffer input { ins, nullptr, 2, 0, 0 }, output { outs, nullptr, 2, 0, 0 };
-        clap_event_transport transport {};
-        transport.header = { sizeof (transport), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0 };
-        transport.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | CLAP_TRANSPORT_IS_PLAYING;
-        transport.tempo = 120.0;
-        transport.tsig_num = transport.tsig_denom = 4;
-        transport.song_pos_beats = static_cast<clap_beattime> (static_cast<double> (at) / kBeat * CLAP_BEATTIME_FACTOR);
-        transport.bar_number = at / (4 * kBeat);
-        transport.bar_start = static_cast<clap_beattime> (transport.bar_number) * 4 * CLAP_BEATTIME_FACTOR;
-        clap_event_note note {};
-        note.header = { sizeof (note), 0, CLAP_CORE_EVENT_SPACE_ID, static_cast<std::uint16_t> (at == kDown ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0 };
-        note.note_id = -1;
-        note.key = kNote;
-        note.velocity = 0.8;
-        clap_input_events events { &note, [] (const clap_input_events*) -> std::uint32_t { return 1; },
-                                   [] (const clap_input_events* e, std::uint32_t) { return static_cast<const clap_event_header*> (e->ctx); } };
-        if (at != kDown && at != kUp) events.size = [] (const clap_input_events*) -> std::uint32_t { return 0; };
-        clap_output_events ignored { nullptr, [] (const clap_output_events*, const clap_event_header*) { return true; } };
-        const clap_process process { at, kBlock, &transport, &input, &output, 1, 1, &events, &ignored };
-        if (plugin->process (plugin, &process) == CLAP_PROCESS_ERROR) return "fails to process";
-        std::copy (ol.begin(), ol.end(), out.begin() + at);
+        if (! plugin->activate (plugin, kRate, 1, kBlock) || ! plugin->start_processing (plugin)) return "cannot be started";
+        const auto in = noise();
+        auto out = in;
+        for (int at = 0; at < kTotal; at += kBlock)
+        {
+            std::vector<float> l (in.begin() + at, in.begin() + at + kBlock), r = l, ol (kBlock), orr (kBlock);
+            float *ins[] { l.data(), r.data() }, *outs[] { ol.data(), orr.data() };
+            clap_audio_buffer input { ins, nullptr, 2, 0, 0 }, output { outs, nullptr, 2, 0, 0 };
+            clap_event_transport transport {};
+            transport.header = { sizeof (transport), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_TRANSPORT, 0 };
+            transport.flags = CLAP_TRANSPORT_HAS_TEMPO | CLAP_TRANSPORT_HAS_BEATS_TIMELINE | CLAP_TRANSPORT_HAS_TIME_SIGNATURE | CLAP_TRANSPORT_IS_PLAYING;
+            if (scene.loop)
+            {
+                transport.flags |= CLAP_TRANSPORT_IS_LOOP_ACTIVE;
+                transport.loop_end_beats = 4 * CLAP_BEATTIME_FACTOR;
+            }
+            transport.tempo = 120.0;
+            transport.tsig_num = transport.tsig_denom = 4;
+            transport.song_pos_beats = static_cast<clap_beattime> (static_cast<double> (scene.song (at)) / kBeat * CLAP_BEATTIME_FACTOR);
+            transport.bar_number = scene.song (at) / kBar;
+            transport.bar_start = static_cast<clap_beattime> (transport.bar_number) * 4 * CLAP_BEATTIME_FACTOR;
+            clap_event_note note {};
+            note.header = { sizeof (note), 0, CLAP_CORE_EVENT_SPACE_ID, static_cast<std::uint16_t> (at == kDown ? CLAP_EVENT_NOTE_ON : CLAP_EVENT_NOTE_OFF), 0 };
+            note.note_id = -1;
+            note.key = scene.note();
+            note.velocity = 0.8;
+            clap_input_events events { &note, [] (const clap_input_events*) -> std::uint32_t { return 1; },
+                                       [] (const clap_input_events* e, std::uint32_t) { return static_cast<const clap_event_header*> (e->ctx); } };
+            if (at != kDown && at != kUp) events.size = [] (const clap_input_events*) -> std::uint32_t { return 0; };
+            clap_output_events ignored { nullptr, [] (const clap_output_events*, const clap_event_header*) { return true; } };
+            const clap_process process { at, kBlock, &transport, &input, &output, 1, 1, &events, &ignored };
+            if (plugin->process (plugin, &process) == CLAP_PROCESS_ERROR) return "fails to process";
+            std::copy (ol.begin(), ol.end(), out.begin() + at);
+        }
+        plugin->stop_processing (plugin);
+        plugin->deactivate (plugin);
+        if (problem == nullptr) problem = judge (in, out, scene);
     }
-    plugin->stop_processing (plugin);
-    plugin->deactivate (plugin);
     plugin->destroy (plugin);
     entry->deinit();
-    return judge (in, out);
+    return problem;
 }
 } // namespace
 

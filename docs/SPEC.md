@@ -12,7 +12,8 @@ Do2 = note MIDI 48 (convention Live et Logic), déplaçable par octaves avec Fir
 | 84–95 | 1/32 | idem | idem |
 | 96–107 | 1/64 | idem | idem |
 
-- Une touche joue le **dernier passage** de ce temps de la mesure. S'il est en cours, elle répète ce qui arrive ; s'il n'a pas encore été entendu depuis le départ du transport, elle répète à partir de maintenant.
+- Une touche joue le **dernier passage** de ce temps de la mesure. S'il est en cours, elle répète ce qui arrive ; s'il n'a pas encore été entendu depuis le départ du transport ou un déplacement dans le morceau, elle répète à partir de maintenant.
+- Le retour d'une boucle de mesures entières n'est pas un déplacement : le dernier passage peut dater du tour précédent. Il faut que l'hôte annonce sa boucle. Une boucle d'une autre longueur compte comme un déplacement.
 - La dernière touche enfoncée gagne. Quand on la relâche, celle tenue avant reprend.
 - Une note en avance de moins de 0,06 temps vise le temps qui vient.
 - Transport arrêté : la mesure tourne seule au tempo de l'hôte.

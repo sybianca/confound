@@ -10,6 +10,15 @@ double wrap (double x, double period) noexcept
     const double r = std::fmod (x, period);
     return r < 0.0 ? r + period : r;
 }
+// Going back to the start of a loop of whole bars: every place of the bar still follows the one before
+bool returnsToLoopStart (const Transport& t, double expectedBeat, double tolerance) noexcept
+{
+    const double length = t.loopEnd - t.loopStart, bars = length / t.beatsPerBar;
+    if (! t.looping || ! (length > tolerance) || std::abs (bars - std::round (bars)) * t.beatsPerBar > tolerance)
+        return false;
+    return expectedBeat >= t.loopEnd - tolerance && t.beat >= t.loopStart - tolerance
+        && std::abs (expectedBeat - length - t.beat) <= tolerance;
+}
 float fromDb (float db) noexcept { return std::pow (10.0f, db / 20.0f); }
 double gridBeats (const Settings& s) noexcept
 {
@@ -179,8 +188,8 @@ void Engine::process (float* const* audio, int channels, int samples, const Sett
     {
         // Allow for rounding and the difference between the two block tempos during a ramp.
         const double tolerance = 2.0 * t.bpm / (60.0 * sampleRate_) + std::abs (t.bpm - previousBpm_) * blockMinutes_;
-        if (! playing_ || std::abs (t.beat - expectedBeat_) > tolerance)
-            historyStart_ = history_.written();
+        if (! playing_ || (std::abs (t.beat - expectedBeat_) > tolerance && ! returnsToLoopStart (t, expectedBeat_, tolerance)))
+            historyStart_ = history_.written(); // the bar before is another place of the song
         blockMinutes_ = samples / (60.0 * sampleRate_);
         expectedBeat_ = t.beat + t.bpm * blockMinutes_;
         previousBpm_ = t.bpm;

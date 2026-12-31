@@ -15,6 +15,8 @@ struct Transport
 {
     bool known = false, playing = false; // when not playing, the bar runs on its own
     double bpm = 120.0, beat = 0.0, barStart = 0.0, beatsPerBar = 4.0; // in quarter notes, at the first sample
+    bool looping = false;
+    double loopStart = 0.0, loopEnd = 0.0; // in quarter notes, when looping
 };
 
 struct NoteEvent

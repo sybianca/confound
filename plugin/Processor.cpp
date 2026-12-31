@@ -95,6 +95,12 @@ public:
                 t.playing = position->getIsPlaying() && beat;
                 t.beat = beat.orFallback (0.0);
                 t.barStart = position->getPpqPositionOfLastBarStart().orFallback (std::floor (t.beat / t.beatsPerBar) * t.beatsPerBar);
+                if (const auto loop = position->getLoopPoints(); loop && position->getIsLooping())
+                {
+                    t.looping = true;
+                    t.loopStart = loop->ppqStart;
+                    t.loopEnd = loop->ppqEnd;
+                }
             }
         const int channels = juce::jmin (2, getMainBusNumOutputChannels(), buffer.getNumChannels());
         if (channels > 0)

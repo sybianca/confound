@@ -171,6 +171,37 @@ int main()
             CHECK (std::abs (audio[kSmooth] - (beat == 1.0 ? 0.25f : 0.75f)) < 1.0e-6f);
         }
     }
+    { // a loop of whole bars is one long take: the last passage of a beat may be before the return
+        // the key asks for beat 3 on the first beat after the jump
+        const auto afterJump = [&] (double loopStart, double loopEnd, bool told, double landing, int block) {
+            Engine engine;
+            engine.prepare (kRate);
+            auto audio = in;
+            double beat = loopStart;
+            const int jump = static_cast<int> (std::lround ((loopEnd - loopStart) * kBeat)), press = jump + 2 * block;
+            for (int at = 0; at + block <= jump + 2 * kBeat; at += block)
+            {
+                Transport t { true, true, 120.0, beat, std::floor (beat / 4.0) * 4.0, 4.0, told, loopStart, loopEnd };
+                const NoteEvent key { 0, 76, true }; // 1/16 from beat 3
+                float* channels[] { audio.data() + at };
+                engine.process (channels, 1, block, asPlayed(), t, { &key, at == (press + block - 1) / block * block ? 1u : 0u });
+                beat += static_cast<double> (block) / kBeat;
+                if (at < jump && at + block >= jump) // the host tells at the next block, wherever the return falls
+                    beat = landing + static_cast<double> (at + block - jump) / kBeat;
+            }
+            const int from = (press + block - 1) / block * block, source = jump - 2 * kBeat;
+            return same (audio, from + kSmooth, in, source + kSmooth, kBeat / 4 - kSmooth);
+        };
+        for (int block : { 64, 480, 1000 }) // 1000: the return falls inside a block
+        {
+            CHECK (afterJump (4.0, 8.0, true, 4.0, block));   // one bar
+            CHECK (afterJump (4.0, 12.0, true, 4.0, block));  // two bars
+            CHECK (! afterJump (4.0, 8.0, false, 4.0, block)); // the same jump, but nobody said it was a loop
+            CHECK (! afterJump (4.0, 8.0, true, 0.0, block));  // moved elsewhere while looping
+            CHECK (! afterJump (4.0, 8.0, true, 8.0 + 8.0, block));
+        }
+        CHECK (! afterJump (4.0, 7.0, true, 4.0, 480)); // three beats: places of the bar no longer follow each other
+    }
     { // a full MIDI block still plays, but overflow releases every held key
         Engine engine;
         engine.prepare (kRate);
