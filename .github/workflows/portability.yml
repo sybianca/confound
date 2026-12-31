@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-# Builds the plug-ins and plays a key through each format. On request and on version tags, never on ordinary pushes.
+# Builds the plug-ins and plays a key through each format. Every night, on version tags and on request, never on ordinary pushes.
 name: Portability
 
 on:
+  schedule:
+    - cron: '17 3 * * *' # UTC; away from the full hour, when GitHub is busiest
   workflow_dispatch:
     inputs:
       platform:
@@ -28,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        name: ${{ fromJSON((github.event_name == 'push' || inputs.platform == 'all') && '["macOS","Linux","Windows"]' || format('["{0}"]', inputs.platform)) }}
+        name: ${{ fromJSON((github.event_name != 'workflow_dispatch' || inputs.platform == 'all') && '["macOS","Linux","Windows"]' || format('["{0}"]', inputs.platform)) }}
     env:
       CCACHE_DIR: ${{ github.workspace }}/.ccache
       CCACHE_MAXSIZE: 500M
