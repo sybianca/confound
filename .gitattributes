@@ -1,0 +1,4 @@
+# The checks compare texts and tables byte for byte: the same line ends everywhere, Windows included.
+* text=auto eol=lf
+*.png binary
+*.ttf binary

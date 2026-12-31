@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Adapted from Converse, tests/check_third_party.cmake: the licence is the AGPL, and THIRD_PARTY.md names the
+# font and the commit of every submodule that is checked out.
+# Run as: cmake -DROOT=<repo> -P check_third_party.cmake
+file(READ "${ROOT}/LICENSE" licence)
+if(NOT licence MATCHES "GNU AFFERO GENERAL PUBLIC LICENSE")
+  message(FATAL_ERROR "LICENSE is not the AGPL")
+endif()
+file(READ "${ROOT}/THIRD_PARTY.md" notices)
+if(NOT notices MATCHES "IBM Plex Sans[^\n]*OFL-1\\.1")
+  message(FATAL_ERROR "THIRD_PARTY.md does not name the font")
+endif()
+find_program(GIT_PROGRAM git)
+if(NOT GIT_PROGRAM OR NOT EXISTS "${ROOT}/.git") # a source archive has nothing to compare
+  return()
+endif()
+execute_process(COMMAND "${GIT_PROGRAM}" -C "${ROOT}" submodule status --recursive OUTPUT_VARIABLE status RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+  message(FATAL_ERROR "git submodule status failed: ${rc}")
+endif()
+string(REGEX MATCHALL "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]+ libs/[^ \n]+" pins "${status}")
+list(LENGTH pins count)
+if(count LESS 2)
+  message(FATAL_ERROR "expected submodules in libs/:\n${status}")
+endif()
+foreach(pin IN LISTS pins)
+  string(REGEX MATCH "^[0-9a-f]+" commit "${pin}")
+  string(FIND "${notices}" "${commit}" at)
+  if(at EQUAL -1)
+    message(FATAL_ERROR "THIRD_PARTY.md does not have the commit of ${pin}")
+  endif()
+endforeach()
+message(STATUS "${count} pins match THIRD_PARTY.md")
